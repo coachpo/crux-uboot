@@ -8,11 +8,13 @@ The container is an Android boot image v1 (header size 1648, zero Recovery
 DTBO, page 4096) whose kernel is gzip -9 u-boot-nodtb.bin (gzip OS byte 0xff)
 with u-boot.dtb appended, the ramdisk/second address fields kept at the values
 mkbootimg zeroes, zero padding, and a NONE vbmeta with a recovery hash
-descriptor and AVB footer at the partition end (fixed zero salt, so the image
-is reproducible). The firmware needs the v1 header and coherent AVB metadata in
-Recovery (a v0 image drops to ABL fastboot); vbmeta flags 3 on the device
-disable the digest check. Every byte comes from the U-Boot build and the two
-pinned host tools.
+descriptor, the boot security_patch property and AVB footer at the partition
+end (fixed zero salt, so the image is reproducible). The firmware needs the v1
+header and coherent AVB metadata in Recovery (a v0 image drops to ABL
+fastboot); ABL verifies Recovery against this vbmeta alone
+(AVB_SLOT_VERIFY_FLAGS_NO_VBMETA_PARTITION) and, unlocked, continues past the
+unsigned result. Every byte comes from the U-Boot build and the two pinned host
+tools.
 
 Writes recovery.img (flash with ABL `fastboot flash recovery`),
 recovery-prefix.img, uboot-body.bin and container.json. Host only.
@@ -33,6 +35,12 @@ PARTITION_BYTES = 128 << 20
 BLOCK = 4096
 SALT = "00" * 32
 RECOVERY_LBA = 0x28000
+# ABL hands KeyMaster the boot patch level from com.android.build.boot.security_patch
+# in the first loaded vbmeta, else from the header os_version bits (0 here). The
+# Boot path reads it from the device's stock vbmeta (MIUI V13.0.1.0.RFXCNXM);
+# Recovery reads this container's vbmeta, so the value must match the stock one,
+# or key blobs upgraded on one path fail to upgrade back on the other.
+BOOT_SECURITY_PATCH = "2021-10-01"
 MKBOOTIMG_SHA256 = "021f2d960b2d3158a9df2ff6255f1140cebb09bc09f4886373438f2919559cd9"
 AVBTOOL_SHA256 = "730cf5104ea09aac11e9532ac3081d50bddbb45dcfb414283b6e51be1c586a3e"
 MKBOOTIMG_ARGS = ["--base", "0", "--kernel_offset", "0x8000", "--ramdisk_offset", "0x1000000",
@@ -112,19 +120,22 @@ def main():
     image_path.write_bytes(prefix)
     subprocess.run([sys.executable, str(args.avbtool), "add_hash_footer", "--image", str(image_path),
                     "--partition_size", str(PARTITION_BYTES), "--partition_name", "recovery",
-                    "--algorithm", "NONE", "--salt", SALT], check=True)
+                    "--algorithm", "NONE", "--salt", SALT,
+                    "--prop", "com.android.build.boot.security_patch:" + BOOT_SECURITY_PATCH], check=True)
     image = image_path.read_bytes()
     require(len(image) == PARTITION_BYTES and image[:len(prefix)] == prefix and image[-64:-60] == b"AVBf",
             "avbtool did not produce a full Recovery container")
     original, vbmeta_offset, vbmeta_size = struct.unpack_from(">QQQ", image, PARTITION_BYTES - 64 + 12)
     require(original == len(prefix) and not any(image[len(prefix):vbmeta_offset]),
             "container holds bytes other than the prefix, zero fill and AVB metadata")
-    record = {"schema_version": 3, "recipe": "Recovery v1 header (rdtbo zero) + U-Boot + zero fill + NONE vbmeta/footer",
+    record = {"schema_version": 4,
+              "recipe": "Recovery v1 header (rdtbo zero) + U-Boot + zero fill + NONE vbmeta/footer with boot security_patch",
               "uboot_nodtb_sha256": sha256(nodtb), "uboot_dtb_sha256": sha256(dtb),
               "body_bytes": len(body), "body_sha256": sha256(body), "prefix_bytes": len(prefix),
               "prefix_sha256": sha256(prefix), "v1_id": fields["id"].hex(),
               "avb": {"original_image_size": original, "vbmeta_offset": hex(vbmeta_offset), "vbmeta_size": vbmeta_size,
-                      "vbmeta_sha256": sha256(image[vbmeta_offset:vbmeta_offset + vbmeta_size]), "salt": SALT},
+                      "vbmeta_sha256": sha256(image[vbmeta_offset:vbmeta_offset + vbmeta_size]), "salt": SALT,
+                      "boot_security_patch": BOOT_SECURITY_PATCH},
               "lun": 0, "partition_lba": hex(RECOVERY_LBA), "partition_blocks": hex(PARTITION_BYTES // BLOCK),
               "container_bytes": len(image), "container_sha256": sha256(image), "container_crc32": crc(image)}
     (out / "container.json").write_text(json.dumps(record, indent=2) + "\n")

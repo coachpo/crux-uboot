@@ -6,13 +6,17 @@ They never access a device.
 | Image | Configuration | Recipe | Flash with ABL fastboot |
 |---|---|---|---|
 | `boot/boot.img` (128 MiB) | `xiaomi-crux-boot_defconfig` | `build-boot-image.py`: Android boot image v0 header, `gzip -9 -n` U-Boot (OS byte 3) + control DT, zero fill, NONE vbmeta and AVB footer (zero salt) | `fastboot flash boot boot.img` |
-| `recovery/recovery.img` (128 MiB) | `xiaomi-crux-recovery_defconfig` | `package-recovery-container.py`: boot image v1 header (size 1648, zero Recovery DTBO), `gzip -9` U-Boot (OS byte 0xff) + control DT, zero fill, NONE vbmeta and AVB footer (zero salt) | `fastboot flash recovery recovery.img` |
+| `recovery/recovery.img` (128 MiB) | `xiaomi-crux-recovery_defconfig` | `package-recovery-container.py`: boot image v1 header (size 1648, zero Recovery DTBO), `gzip -9` U-Boot (OS byte 0xff) + control DT, zero fill, NONE vbmeta with `com.android.build.boot.security_patch` and AVB footer (zero salt) | `fastboot flash recovery recovery.img` |
 | `xiaomi-crux/tools/mkimage` | `xiaomi-crux_defconfig` | host tool for FIT packaging | — |
 
 Both images come only from the build and the pinned host tools. The Recovery
 container keeps the v1 header fields of the accepted containers (checked by the
 recipe): the firmware needs this v1 header and coherent AVB metadata in
-Recovery, and a v0 image there drops to ABL fastboot. Containers before
+Recovery, and a v0 image there drops to ABL fastboot. ABL verifies Recovery
+against the container's own vbmeta and hands KeyMaster the boot patch level
+from its `com.android.build.boot.security_patch`; the recipe sets the value of
+the device's stock vbmeta, which the Boot path reads, so key blobs stay usable
+on both paths. Containers before
 2026-11-25 were spliced over the rescue OmniROM TWRP 3.3.1 partition image;
 this recipe no longer reads it. Flashing the Recovery container replaces whatever Recovery
 holds; the signed TWRP ZIP install path needs this container
